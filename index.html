@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบลงเวลาเข้า-ออกงาน</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; text-align: center; background-color: #f0f2f5; margin: 0; padding: 20px; }
+        .container { max-width: 500px; margin: 0 auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+        video { width: 100%; border-radius: 8px; transform: scaleX(-1); background: #000; }
+        .btn { padding: 12px 24px; margin: 10px; font-size: 16px; cursor: pointer; border: none; border-radius: 5px; color: white; font-weight: bold; }
+        .btn-in { background-color: #28a745; }
+        .btn-out { background-color: #dc3545; }
+        .btn:disabled { background-color: #ccc; cursor: not-allowed; }
+        #status { margin-top: 15px; font-weight: bold; color: #333; }
+    </style>
+    <!-- โหลด face-api.js -->
+    <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+</head>
+<body>
+
+<div class="container">
+    <h2>สแกนใบหน้าเพื่อลงเวลา</h2>
+    
+    <!-- ส่วนแสดงกล้อง -->
+    <video id="video" autoplay muted></video>
+    
+    <div style="margin-top: 15px;">
+        <input type="text" id="empName" placeholder="ระบุชื่อพนักงาน (จำลองการดึงชื่อ)" style="padding: 10px; width: 80%; margin-bottom: 10px;">
+    </div>
+
+    <!-- ปุ่มกด -->
+    <button id="btnIn" class="btn btn-in" disabled onclick="recordTime('เข้างาน')">ลงเวลาเข้า</button>
+    <button id="btnOut" class="btn btn-out" disabled onclick="recordTime('ออกงาน')">ลงเวลาออก</button>
+
+    <div id="status">กำลังโหลดโมเดล AI...</div>
+</div>
+
+<script>
+    const video = document.getElementById('video');
+    const statusDiv = document.getElementById('status');
+    const btnIn = document.getElementById('btnIn');
+    const btnOut = document.getElementById('btnOut');
+    
+    // *** นำ Web App URL ที่ได้จาก Google Apps Script มาใส่ตรงนี้ ***
+    const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwMULu77snltZCawMbryhLpokDdgY2eifddjGCuWRULCyUs20_6h5aID2zd-c1raMmB/exec';
+
+    // 1. โหลด AI Models (ใช้ URL จาก raw github ชั่วคราว หรือดาวน์โหลดไปโฮสต์เอง)
+    const MODEL_URL = 'https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights';
+    
+    Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+    ]).then(startVideo).catch(err => console.error("ไม่สามารถโหลดโมเดลได้", err));
+
+    // 2. เปิดกล้อง Webcam
+    function startVideo() {
+        navigator.mediaDevices.getUserMedia({ video: true })
+            .then(stream => {
+                video.srcObject = stream;
+                statusDiv.innerText = "ระบบพร้อมใช้งาน กรุณามองกล้อง";
+                btnIn.disabled = false;
+                btnOut.disabled = false;
+            })
+            .catch(err => {
+                statusDiv.innerText = "ไม่สามารถเข้าถึงกล้องได้ กรุณาอนุญาตการเข้าถึง";
+                console.error(err);
+            });
+    }
+
+    // 3. ฟังก์ชันหลักเมื่อกดปุ่ม
+    async function recordTime(actionType) {
+        const empName = document.getElementById('empName').value;
+        if (!empName) {
+            alert("กรุณาระบุชื่อพนักงาน");
+            return;
+        }
+
+        statusDiv.innerText = "กำลังตรวจจับใบหน้าและพิกัด...";
+        btnIn.disabled = true; btnOut.disabled = true;
+
+        try {
+            // ตรวจจับใบหน้า
+            const detections = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions());
+            
+            if (!detections) {
+                statusDiv.innerText = "❌ ไม่พบใบหน้า กรุณามองกล้องให้ชัดเจน";
+                resetButtons();
+                return;
+            }
+
+            // หาพิกัด GPS
+            navigator.geolocation.getCurrentPosition(
+                (position) => {
+                    const lat = position.coords.latitude;
+                    const lng = position.coords.longitude;
+                    
+                    // ส่งข้อมูลไปบันทึก
+                    sendDataToGoogleSheet(empName, actionType, lat, lng);
+                },
+                (error) => {
+                    statusDiv.innerText = "❌ ไม่สามารถดึงพิกัด GPS ได้ กรุณาเปิด Location";
+                    resetButtons();
+                }
+            );
+
+        } catch (error) {
+            console.error(error);
+            statusDiv.innerText = "❌ เกิดข้อผิดพลาดในการทำงาน";
+            resetButtons();
+        }
+    }
+
+    // 4. ส่งข้อมูลไป Google Apps Script
+    function sendDataToGoogleSheet(name, type, lat, lng) {
+        const payload = {
+            employeeName: name,
+            actionType: type,
+            latitude: lat,
+            longitude: lng
+        };
+
+        fetch(GOOGLE_SCRIPT_URL, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+        .then(response => {
+            statusDiv.innerText = `✅ บันทึกเวลา${type} สำเร็จ!`;
+            statusDiv.style.color = "green";
+            setTimeout(() => {
+                statusDiv.innerText = "ระบบพร้อมใช้งาน";
+                statusDiv.style.color = "#333";
+                resetButtons();
+                document.getElementById('empName').value = ""; // เคลียร์ชื่อ
+            }, 3000);
+        })
+        .catch(error => {
+            console.error('Error!', error.message);
+            statusDiv.innerText = "❌ เกิดข้อผิดพลาดในการส่งข้อมูล";
+            resetButtons();
+        });
+    }
+
+    function resetButtons() {
+        btnIn.disabled = false;
+        btnOut.disabled = false;
+    }
+</script>
+</body>
+</html>

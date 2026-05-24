@@ -13,6 +13,7 @@
         .btn-out { background-color: #dc3545; }
         .btn:disabled { background-color: #ccc; cursor: not-allowed; }
         #status { margin-top: 15px; font-weight: bold; color: #333; }
+        .log-box { margin-top: 15px; font-size: 12px; color: #666; text-align: left; background: #eee; padding: 10px; border-radius: 5px; height: 60px; overflow-y: auto; }
     </style>
     <!-- โหลด face-api.js -->
     <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
@@ -22,98 +23,132 @@
 <div class="container">
     <h2>สแกนใบหน้าเพื่อลงเวลา</h2>
     
-    <!-- ส่วนแสดงกล้อง -->
-    <video id="video" autoplay muted></video>
+    <video id="video" autoplay muted playsinline></video>
     
     <div style="margin-top: 15px;">
-        <input type="text" id="empName" placeholder="ระบุชื่อพนักงาน (จำลองการดึงชื่อ)" style="padding: 10px; width: 80%; margin-bottom: 10px;">
+        <input type="text" id="empName" placeholder="ระบุชื่อพนักงาน" style="padding: 10px; width: 80%; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 5px;">
     </div>
 
-    <!-- ปุ่มกด -->
     <button id="btnIn" class="btn btn-in" disabled onclick="recordTime('เข้างาน')">ลงเวลาเข้า</button>
     <button id="btnOut" class="btn btn-out" disabled onclick="recordTime('ออกงาน')">ลงเวลาออก</button>
 
-    <div id="status">กำลังโหลดโมเดล AI...</div>
+    <div id="status">กำลังโหลดโมเดล AI... รอสักครู่</div>
+    
+    <!-- เพิ่มกล่องแสดง Log เพื่อให้รู้ว่าระบบติดขัดที่ขั้นตอนไหน -->
+    <div class="log-box" id="devLog">System Log...<br></div>
 </div>
 
 <script>
     const video = document.getElementById('video');
     const statusDiv = document.getElementById('status');
+    const devLog = document.getElementById('devLog');
     const btnIn = document.getElementById('btnIn');
     const btnOut = document.getElementById('btnOut');
     
     // *** นำ Web App URL ที่ได้จาก Google Apps Script มาใส่ตรงนี้ ***
     const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwMULu77snltZCawMbryhLpokDdgY2eifddjGCuWRULCyUs20_6h5aID2zd-c1raMmB/exec';
 
-    // 1. โหลด AI Models (ใช้ URL จาก raw github ชั่วคราว หรือดาวน์โหลดไปโฮสต์เอง)
-    const MODEL_URL = 'https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights';
+    // แก้ไข URL โหลดโมเดลมาใช้ CDN ที่เสถียร
+    const MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights';
     
+    function logMessage(msg) {
+        console.log(msg);
+        devLog.innerHTML += msg + "<br>";
+        devLog.scrollTop = devLog.scrollHeight;
+    }
+
+    // 1. โหลด AI Models
+    logMessage("1. กำลังดาวน์โหลดโมเดล...");
     Promise.all([
         faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
         faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
         faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
-    ]).then(startVideo).catch(err => console.error("ไม่สามารถโหลดโมเดลได้", err));
+    ]).then(() => {
+        logMessage("โหลดโมเดลสำเร็จ!");
+        startVideo();
+    }).catch(err => {
+        logMessage("❌ Error: ไม่สามารถโหลดโมเดลได้ (เช็คอินเทอร์เน็ต)");
+        console.error(err);
+    });
 
     // 2. เปิดกล้อง Webcam
     function startVideo() {
-        navigator.mediaDevices.getUserMedia({ video: true })
+        logMessage("2. กำลังร้องขอเปิดกล้อง...");
+        navigator.mediaDevices.getUserMedia({ video: {} })
             .then(stream => {
                 video.srcObject = stream;
-                statusDiv.innerText = "ระบบพร้อมใช้งาน กรุณามองกล้อง";
+                statusDiv.innerText = "✅ ระบบพร้อมใช้งาน กรุณามองกล้อง";
+                statusDiv.style.color = "green";
+                logMessage("เปิดกล้องสำเร็จ!");
                 btnIn.disabled = false;
                 btnOut.disabled = false;
             })
             .catch(err => {
-                statusDiv.innerText = "ไม่สามารถเข้าถึงกล้องได้ กรุณาอนุญาตการเข้าถึง";
-                console.error(err);
+                statusDiv.innerText = "❌ ไม่สามารถเข้าถึงกล้องได้";
+                statusDiv.style.color = "red";
+                logMessage("❌ Error กล้อง: " + err.message);
             });
     }
 
-    // 3. ฟังก์ชันหลักเมื่อกดปุ่ม
+    // 3. ฟังก์ชันสแกนใบหน้าและหาพิกัด
     async function recordTime(actionType) {
-        const empName = document.getElementById('empName').value;
+        const empName = document.getElementById('empName').value.trim();
         if (!empName) {
-            alert("กรุณาระบุชื่อพนักงาน");
+            alert("กรุณาระบุชื่อพนักงานก่อนกดลงเวลา");
             return;
         }
 
-        statusDiv.innerText = "กำลังตรวจจับใบหน้าและพิกัด...";
+        statusDiv.innerText = "กำลังตรวจจับใบหน้า...";
+        statusDiv.style.color = "#333";
         btnIn.disabled = true; btnOut.disabled = true;
 
         try {
-            // ตรวจจับใบหน้า
+            logMessage(`เริ่มกระบวนการลงเวลา (${actionType})`);
             const detections = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions());
             
             if (!detections) {
                 statusDiv.innerText = "❌ ไม่พบใบหน้า กรุณามองกล้องให้ชัดเจน";
+                statusDiv.style.color = "red";
+                logMessage("สแกนไม่ผ่าน: ไม่พบใบหน้า");
                 resetButtons();
                 return;
             }
+            logMessage("ตรวจพบใบหน้าแล้ว");
 
-            // หาพิกัด GPS
-            navigator.geolocation.getCurrentPosition(
-                (position) => {
-                    const lat = position.coords.latitude;
-                    const lng = position.coords.longitude;
-                    
-                    // ส่งข้อมูลไปบันทึก
-                    sendDataToGoogleSheet(empName, actionType, lat, lng);
-                },
-                (error) => {
-                    statusDiv.innerText = "❌ ไม่สามารถดึงพิกัด GPS ได้ กรุณาเปิด Location";
-                    resetButtons();
-                }
-            );
+            statusDiv.innerText = "กำลังค้นหาพิกัด GPS...";
+            if ("geolocation" in navigator) {
+                navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                        const lat = position.coords.latitude;
+                        const lng = position.coords.longitude;
+                        logMessage(`ได้พิกัด: ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+                        
+                        sendDataToGoogleSheet(empName, actionType, lat, lng);
+                    },
+                    (error) => {
+                        statusDiv.innerText = "❌ ดึงพิกัดไม่ได้ (กรุณาอนุญาต Location)";
+                        statusDiv.style.color = "red";
+                        logMessage("❌ Error GPS: " + error.message);
+                        resetButtons();
+                    },
+                    { enableHighAccuracy: true, timeout: 10000 }
+                );
+            } else {
+                logMessage("❌ เบราว์เซอร์ไม่รองรับ GPS");
+                resetButtons();
+            }
 
         } catch (error) {
-            console.error(error);
-            statusDiv.innerText = "❌ เกิดข้อผิดพลาดในการทำงาน";
+            logMessage("❌ Error ระบบสแกน: " + error.message);
             resetButtons();
         }
     }
 
-    // 4. ส่งข้อมูลไป Google Apps Script
+    // 4. ส่งข้อมูลลง Google Sheets
     function sendDataToGoogleSheet(name, type, lat, lng) {
+        statusDiv.innerText = "กำลังบันทึกข้อมูล...";
+        logMessage("กำลังส่งข้อมูลไป Google Sheets...");
+        
         const payload = {
             employeeName: name,
             actionType: type,
@@ -123,22 +158,32 @@
 
         fetch(GOOGLE_SCRIPT_URL, {
             method: 'POST',
+            // สำคัญ: ใช้ text/plain เพื่อป้องกัน CORS Preflight ของ Google
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify(payload)
         })
-        .then(response => {
-            statusDiv.innerText = `✅ บันทึกเวลา${type} สำเร็จ!`;
-            statusDiv.style.color = "green";
-            setTimeout(() => {
-                statusDiv.innerText = "ระบบพร้อมใช้งาน";
-                statusDiv.style.color = "#333";
-                resetButtons();
-                document.getElementById('empName').value = ""; // เคลียร์ชื่อ
-            }, 3000);
+        .then(response => response.json())
+        .then(result => {
+            if(result.status === "success") {
+                statusDiv.innerText = `✅ บันทึกเวลา${type} สำเร็จ!`;
+                statusDiv.style.color = "green";
+                logMessage("บันทึกข้อมูลสำเร็จ!");
+            } else {
+                throw new Error("Apps Script Error");
+            }
         })
         .catch(error => {
-            console.error('Error!', error.message);
-            statusDiv.innerText = "❌ เกิดข้อผิดพลาดในการส่งข้อมูล";
-            resetButtons();
+            statusDiv.innerText = "❌ ส่งข้อมูลไม่สำเร็จ";
+            statusDiv.style.color = "red";
+            logMessage("❌ Error Fetch: " + error.message);
+        })
+        .finally(() => {
+            setTimeout(() => {
+                statusDiv.innerText = "✅ ระบบพร้อมใช้งาน";
+                statusDiv.style.color = "green";
+                resetButtons();
+                document.getElementById('empName').value = ""; 
+            }, 3000);
         });
     }
 
